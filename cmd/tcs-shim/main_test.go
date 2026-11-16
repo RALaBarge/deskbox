@@ -440,9 +440,19 @@ func fieldsOf(t *testing.T, text string) []string {
 // as "<no value>"; that literal string then reaches the command as an
 // argument (and is not dropped as an empty element).
 func TestAbsentOptionalFieldRendersEmpty(t *testing.T) {
-	t.Skip("bug: renderTemplate renders an absent key as \"<no value>\" (missingkey=zero on map[string]any)")
-	got, err := renderTemplate("t", "{{.missing}}", map[string]any{})
-	if err != nil || got != "" {
-		t.Errorf("got %q, %v; want an empty string", got, err)
+	for _, c := range []struct{ tmpl, want string }{
+		{"{{.missing}}", ""},
+		{"--x={{.missing}}", "--x="},
+		{"{{if .missing}}-i{{end}}", ""},
+		{"{{.missing}}{{.present}}", "p"},
+	} {
+		got, err := renderTemplate("t", c.tmpl, map[string]any{"present": "p"})
+		if err != nil || got != c.want {
+			t.Errorf("%s: got %q, %v; want %q", c.tmpl, got, err, c.want)
+		}
+	}
+	argv, err := buildArgv(&Config{Exec: []any{"cmd", "{{.missing}}", "{{.present}}"}}, map[string]any{"present": "p"})
+	if err != nil || strings.Join(argv, " ") != "cmd p" {
+		t.Errorf("buildArgv: got %q, %v; want [cmd p]", argv, err)
 	}
 }

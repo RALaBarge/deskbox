@@ -388,8 +388,25 @@ func renderTemplate(name, text string, input map[string]any) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("shim.yaml: %s: %w", name, err)
 	}
+	// missingkey=zero alone is not enough: the zero value of map[string]any's
+	// element type is a nil interface, which prints as "<no value>". A bare
+	// {{.opt}} for an absent optional field would hand that literal to the
+	// command. Give every referenced-but-absent field an explicit "" instead:
+	// it prints as nothing, and {{if .opt}} still sees it as false.
+	data := input
+	for _, f := range referencedFields(tmpl.Tree.Root) {
+		if _, ok := input[f]; !ok {
+			if len(data) == len(input) {
+				data = make(map[string]any, len(input)+1)
+				for k, v := range input {
+					data[k] = v
+				}
+			}
+			data[f] = ""
+		}
+	}
 	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, input); err != nil {
+	if err := tmpl.Execute(&buf, data); err != nil {
 		return "", fmt.Errorf("shim.yaml: %s: %w", name, err)
 	}
 	return buf.String(), nil
