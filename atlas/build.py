@@ -166,12 +166,14 @@ libs = "".join(f'<script src="https://cdn.jsdelivr.net/npm/{u}"></script>\n' for
     "d3-binarytree@1.0.2/dist/d3-binarytree.min.js", "d3-octree@1.0.2/dist/d3-octree.min.js", "d3-force-3d@3.0.5/dist/d3-force-3d.min.js"])
 frag = open(os.path.join(HERE, "template.html")).read().replace("<!--LIBS-->", libs).replace("/*ENGINE*/", eng)
 if len(sys.argv) == 3 and sys.argv[1] == "--fragment":      # the page without a document skeleton, for hosts that add one
-    open(sys.argv[2], "w").write(frag)
+    from treeview import add_tree as _t; open(sys.argv[2], "w").write(_t(frag))
 frag = frag.replace('<meta name="claude:viewport-fit-sides" content="cover">\n', "")
 i = frag.index("</style>") + len("</style>")
 page = ("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n"
         "<style>body{margin:0}[hidden]{display:none!important}</style>\n" + frag[:i] + "\n</head>\n<body>\n" + frag[i:] + "</body>\n</html>\n")
+from treeview import add_tree
+page = add_tree(page)
 dst = os.path.join(ROOT, "docs", "atlas", "index.html")
 os.makedirs(os.path.dirname(dst), exist_ok=True)
 open(dst, "w").write(page)
