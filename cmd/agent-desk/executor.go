@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -254,8 +255,14 @@ func (d *Desk) Execute(parent context.Context, tool *Tool, job *Job, input map[s
 	jobDir := filepath.Join(d.dataDir, "jobs", job.ID)
 	inDir := filepath.Join(jobDir, "in")
 	outDir := filepath.Join(jobDir, "out")
+	// Every attempt starts from empty in/ and out/: a retry (or a resume after a
+	// crash) must not inherit the previous attempt's files, which would be read
+	// back as this attempt's result, or follow a symlink the last attempt planted.
 	for _, dir := range []string{inDir, outDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.RemoveAll(dir); err != nil {
+			return nil, fmt.Errorf("clear job workspace: %w", err)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("create job workspace: %w", err)
 		}
 	}
@@ -275,11 +282,11 @@ func (d *Desk) Execute(parent context.Context, tool *Tool, job *Job, input map[s
 		}
 		host := filepath.Join(inDir, filepath.Clean(f))
 		if dir := filepath.Dir(host); dir != inDir {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, err
 			}
 		}
-		if err := os.WriteFile(host, inData, 0o644); err != nil {
+		if err := os.WriteFile(host, inData, 0o600); err != nil {
 			return nil, err
 		}
 	}
@@ -295,7 +302,18 @@ func (d *Desk) Execute(parent context.Context, tool *Tool, job *Job, input map[s
 	// detached, writing into the same job dir Resume() is about to reuse for
 	// a second, duplicate run of the same job. Pdeathsig closes that no
 	// matter how violently the desk dies, without needing graceful shutdown.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: true}
+	// Timeout and cancel kill the whole process group, not just the direct child:
+	// a grandchild that outlives its parent would otherwise keep running (and
+	// writing) after the job is marked failed. WaitDelay bounds how long Wait
+	// blocks on a pipe a surviving descendant still holds open.
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 5 * time.Second
 	// Capped, not a plain Buffer: the desk runs outside the per-job cgroup
 	// scope, so a tool firehosing stdout would grow the *desk's* heap, not
 	// its own capped one — and on hosts where systemd-run isn't usable
@@ -467,8 +485,7 @@ func (d *Desk) Execute(parent context.Context, tool *Tool, job *Job, input map[s
 				return nil, fmt.Errorf("%w: declared output %q is %d bytes, over the %d-byte limit",
 					ErrContract, f, fi.Size(), maxToolOutput)
 			}
-			b, err := os.ReadFile(p)
-			if err == nil {
+			if b, err := readRegularNoFollow(p, maxToolOutput); err == nil {
 				raw = b
 				break
 			}
@@ -515,10 +532,16 @@ func auditOutDir(outDir string, declared []string) []string {
 	}
 	var viol []string
 	_ = filepath.WalkDir(outDir, func(p string, de os.DirEntry, err error) error {
-		if err != nil || p == outDir {
+		if p == outDir {
 			return nil
 		}
 		rel, _ := filepath.Rel(outDir, p)
+		if err != nil {
+			// An entry the walk cannot read (a directory mode 0000 hiding files)
+			// is not "nothing there": report it so an undeclared write is not missed.
+			viol = append(viol, rel+" (unreadable, not audited)")
+			return nil
+		}
 		if de.Type()&os.ModeSymlink != 0 {
 			viol = append(viol, rel+" (symlink, not allowed)")
 			return nil
@@ -609,4 +632,25 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "..."
+}
+
+// readRegularNoFollow opens p without following a final symlink, checks the
+// opened descriptor is a regular file within max bytes, and reads from that
+// descriptor. The Lstat above is only a fast refusal; this closes the window in
+// which a process still running in the job's out/ swaps the file for a symlink
+// between the check and the read.
+func readRegularNoFollow(p string, max int64) ([]byte, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > max {
+		return nil, fmt.Errorf("not a regular file within %d bytes", max)
+	}
+	return io.ReadAll(io.LimitReader(f, max+1))
 }

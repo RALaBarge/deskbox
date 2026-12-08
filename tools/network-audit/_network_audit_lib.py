@@ -21,6 +21,7 @@ Output: JSON compatible with LLM interpretation per design spec.
 
 import asyncio
 import ipaddress
+import itertools
 import json
 import logging
 import os
@@ -546,10 +547,9 @@ async def _discover_hosts(subnet: str, timeout: float = 1.0, concurrency: int = 
     # Step 2: ICMP sweep for all IPs in subnet
     try:
         network = ipaddress.IPv4Network(subnet, strict=False)
-        all_ips = [str(ip) for ip in network.hosts()]
-        # Limit sweep for large subnets
-        if len(all_ips) > 1024:
-            all_ips = all_ips[:1024]
+        # Limit sweep for large subnets. islice stops the generator at the cap:
+        # materialising network.hosts() first built 16M strings for a /8.
+        all_ips = [str(ip) for ip in itertools.islice(network.hosts(), 1024)]
     except ValueError as e:
         logger.warning("Invalid subnet %s: %s", subnet, e)
         all_ips = []

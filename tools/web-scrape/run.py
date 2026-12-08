@@ -42,6 +42,21 @@ def _validate_url(url: str) -> None:
             raise SsrfRefusedError(f"refusing non-public address: {ip}")
 
 
+_MAX_BODY = 5 * 1024 * 1024
+
+
+class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
+    """Every redirect target goes through the same public-address check as the
+    first URL; otherwise a public page can 302 to 127.0.0.1 or a metadata host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_CheckedRedirect)
+
+
 class _TextExtractor(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -104,8 +119,8 @@ def main():
 
     req = urllib.request.Request(url, headers=_HEADERS)
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw_html = resp.read().decode("utf-8", errors="replace")
+        with _OPENER.open(req, timeout=15) as resp:
+            raw_html = resp.read(_MAX_BODY).decode("utf-8", errors="replace")
     except Exception as e:
         print(f"failed to fetch {url}: {e}", file=sys.stderr)
         sys.exit(1)

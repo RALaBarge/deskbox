@@ -395,6 +395,9 @@ func (q *Queue) worker() {
 	}
 }
 
+// maxBackoff caps the wait between retries of one job.
+const maxBackoff = 5 * time.Second
+
 func (q *Queue) process(job *Job) {
 	tool := q.desk.tools[job.Tool]
 	if tool == nil {
@@ -458,8 +461,14 @@ func (q *Queue) process(job *Job) {
 		// Permanent: the agent's request (or the tool) violated the contract.
 		// No retry — the agent must fix its call, not hope the desk goes easy.
 		q.finish(job, nil, err)
-	case job.Attempt < job.MaxRetries:
-		backoff := time.Duration(1<<max(0, job.Attempt-1)) * 100 * time.Millisecond
+	case job.Attempt <= job.MaxRetries:
+		// max_retries counts retries after the first attempt (the README's
+		// timeout x (max_retries+1)); the backoff is capped so a long-failing
+		// job cannot park a worker for hours.
+		backoff := maxBackoff
+		if sh := max(0, job.Attempt-1); sh < 6 {
+			backoff = min(maxBackoff, time.Duration(1<<sh)*100*time.Millisecond)
+		}
 		log.Printf("job %s tool %s attempt %d failed (retryable): %v", job.ID, job.Tool, job.Attempt, err)
 		q.mu.Lock()
 		job.Status = StatusQueued
@@ -501,6 +510,13 @@ func (q *Queue) process(job *Job) {
 func (q *Queue) finish(job *Job, result any, err error) {
 	now := time.Now().UTC()
 	q.mu.Lock()
+	if job.Status == StatusCanceled {
+		// A Cancel() can land between process() seeing the job not canceled and
+		// this call; a result must never overwrite the operator's cancel.
+		q.mu.Unlock()
+		q.finishCanceled(job)
+		return
+	}
 	job.Finished = &now
 	if err != nil {
 		job.Status = StatusFailed

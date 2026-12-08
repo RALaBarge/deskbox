@@ -392,7 +392,7 @@ func main() {
 		if path == "" {
 			path = filepath.Join(*dataDir, "deskbox.db")
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			log.Fatalf("sqlite store: create dir for %s: %v", path, err)
 		}
 		s, err := NewSQLiteStore(path)
@@ -724,6 +724,9 @@ func (d *Desk) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 // race to arbitrate: multiple readers seeing the same unacked job is
 // harmless, so this is a plain query, not a claim. Nothing is lost if
 // nobody polls it for a while — unacked rows just sit there.
+// maxInboxLimit bounds one inbox page; the caller pages instead of loading every job.
+const maxInboxLimit = 200
+
 func (d *Desk) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	limit := 50
 	if raw := r.URL.Query().Get("limit"); raw != "" {
@@ -732,7 +735,7 @@ func (d *Desk) handleListInbox(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "limit must be a positive integer"})
 			return
 		}
-		limit = n
+		limit = min(n, maxInboxLimit)
 	}
 	jobs, err := d.queue.ListTerminalUnacked(limit)
 	if err != nil {

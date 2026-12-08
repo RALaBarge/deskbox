@@ -10,8 +10,10 @@ import sys
 _IS_MACOS = platform.system() == "Darwin"
 
 _ALLOWED = {
-    "cat", "ls", "grep", "find", "ps", "df", "uptime", "wc",
-    "head", "tail", "cut", "awk", "sed", "sort", "uniq", "stat",
+    # find, awk and sed are left out on purpose: `find -exec`, awk's system() and
+    # sed's `e` run arbitrary commands, which a first-word allowlist cannot stop.
+    "cat", "ls", "grep", "ps", "df", "uptime", "wc",
+    "head", "tail", "cut", "sort", "uniq", "stat",
     "du", "nproc", "free", "top", "lsof", "netstat", "ifconfig",
     "sysctl", "vm_stat", "sw_vers", "uname", "id", "whoami",
     "nvidia-smi", "system_profiler",

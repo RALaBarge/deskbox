@@ -47,6 +47,38 @@ func validateValue(s Schema, v any, path string) []string {
 
 	var errs []string
 	typ, _ := s["type"].(string)
+	if typ == "" {
+		// JSON Schema: a schema with no "type" accepts any type but still applies
+		// the constraints that match the value's own type. Ignoring them would let
+		// {required: [api_key]} accept {}.
+		switch v.(type) {
+		case map[string]any:
+			typ = "object"
+		case string:
+			typ = "string"
+		case []any:
+			typ = "array"
+		case bool, nil:
+		default:
+			if _, ok := toFloat(v); ok {
+				typ = "number"
+			}
+		}
+	}
+	if enum, ok := s["enum"].([]any); ok && typ != "string" {
+		// Strings are checked in the string case below; every other type is
+		// checked here so {type: integer, enum: [443]} rejects 22.
+		found := false
+		for _, e := range enum {
+			if enumEqual(e, v) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			errs = append(errs, fmt.Sprintf("%s: %v is not one of the allowed values %v", path, v, enum))
+		}
+	}
 
 	switch typ {
 	case "object":
@@ -258,4 +290,16 @@ func typeName(v any) string {
 	default:
 		return fmt.Sprintf("%T", v)
 	}
+}
+
+// enumEqual compares an enum member with a value, treating every JSON number as
+// a float so 443 (int) and 443.0 (float64) match.
+func enumEqual(a, b any) bool {
+	if fa, ok := toFloat(a); ok {
+		if fb, ok := toFloat(b); ok {
+			return fa == fb
+		}
+		return false
+	}
+	return reflect.DeepEqual(a, b)
 }
